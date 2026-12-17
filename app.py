@@ -8,6 +8,7 @@ from datetime import datetime
 from functools import wraps
 
 import requests as http_requests
+import search_providers
 from flask import Flask, jsonify, render_template, request, redirect, url_for
 from flask_login import LoginManager, login_user, logout_user, login_required, current_user
 from werkzeug.middleware.proxy_fix import ProxyFix
@@ -69,7 +70,7 @@ REQUESTS_FILE = os.path.join(os.path.dirname(__file__), "data", "requests.json")
 USERS_FILE = os.path.join(os.path.dirname(__file__), "data", "users.json")
 
 # In-memory state
-config = {"ebook": {}, "audiobook": {}, "ldap": {}, "oidc": {}}
+config = {"ebook": {}, "audiobook": {}, "ldap": {}, "oidc": {}, "search": {}}
 requests_history = []
 users = []
 lock = threading.Lock()
@@ -742,35 +743,7 @@ def test_config():
 
 def _normalize_ol_doc(doc):
     """Normalize a single Open Library search.json doc to our book schema."""
-    isbns = doc.get("isbn", [])
-    isbn_13 = next((i for i in isbns if len(i) == 13), "")
-    isbn_10 = next((i for i in isbns if len(i) == 10), "")
-    if not isbn_13 and not isbn_10 and isbns:
-        isbn_13 = isbns[0]
-
-    cover_i = doc.get("cover_i")
-    cover = f"https://covers.openlibrary.org/b/id/{cover_i}-M.jpg" if cover_i else ""
-
-    ol_key = doc.get("key", "")
-    ol_id = ol_key.split("/")[-1] if ol_key else ""
-
-    year = doc.get("first_publish_year")
-    published_date = str(year) if year else ""
-
-    return {
-        "id": ol_id,
-        "title": doc.get("title", "Unknown"),
-        "authors": doc.get("author_name", []),
-        "publishedDate": published_date,
-        "description": "",
-        "pageCount": doc.get("number_of_pages_median", 0),
-        "categories": doc.get("subject", [])[:5] if doc.get("subject") else [],
-        "isbn_13": isbn_13,
-        "isbn_10": isbn_10,
-        "cover": cover,
-        "language": (doc.get("language", ["en"])[0]
-                     if doc.get("language") else "en"),
-    }
+    return search_providers.normalize_ol_doc(doc)
 
 
 def _normalize_ol_subject_work(work):
@@ -851,17 +824,53 @@ def search_books():
     if not query:
         return jsonify([])
     try:
-        resp = http_requests.get(
-            "https://openlibrary.org/search.json",
-            params={"q": query, "limit": 20},
-            timeout=10,
-        )
-        resp.raise_for_status()
-        data = resp.json()
-        results = [_normalize_ol_doc(doc) for doc in data.get("docs", [])]
-        return jsonify(results)
+        return jsonify(search_providers.search_all(query, config.get("search")))
     except Exception as e:
+        app.logger.exception("Search failed")
         return jsonify({"error": str(e)}), 500
+
+
+# ─── Search Provider Config API ───
+
+def _mask_secret(value):
+    if not value:
+        return ""
+    return "\u2022" * 8 + value[-4:] if len(value) > 8 else "\u2022" * 8
+
+
+@app.route("/api/search-settings", methods=["GET"])
+@admin_required
+def get_search_settings():
+    cfg = search_providers.resolve_search_config(config.get("search"))
+    token = cfg.get("hardcover_token", "")
+    return jsonify({
+        "goodreads": bool(cfg.get("goodreads")),
+        "hardcover": bool(cfg.get("hardcover")),
+        "openlibrary": bool(cfg.get("openlibrary")),
+        "hardcover_token_set": bool(token),
+        "hardcover_token_masked": _mask_secret(token),
+        "hardcover_token_from_env": bool(
+            not (config.get("search") or {}).get("hardcover_token") and token),
+    })
+
+
+@app.route("/api/search-settings", methods=["POST"])
+@admin_required
+def update_search_settings():
+    data = request.json or {}
+    current = config.get("search") or {}
+    # Token is write-only: omitted/None keeps the stored value, "" clears it.
+    token = data.get("hardcover_token")
+    if token is None:
+        token = current.get("hardcover_token", "")
+    config["search"] = {
+        "hardcover_token": search_providers.clean_token(token),
+        "goodreads": bool(data.get("goodreads", True)),
+        "hardcover": bool(data.get("hardcover", True)),
+        "openlibrary": bool(data.get("openlibrary", True)),
+    }
+    save_config()
+    return jsonify({"success": True})
 
 
 @app.route("/api/availability")

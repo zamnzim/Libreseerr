@@ -87,7 +87,7 @@ document.querySelectorAll(".sidebar-link").forEach((link) => {
         document.getElementById(pageId).classList.add("active");
         if (link.dataset.page === "requests") loadRequests();
         if (link.dataset.page === "settings") loadConfig();
-        if (link.dataset.page === "users") { loadUsers(); loadLDAP(); loadOIDC(); }
+        if (link.dataset.page === "users") { loadUsers(); loadLDAP(); loadOIDC(); loadSearchSettings(); }
         closeSidebar();
     });
 });
@@ -850,6 +850,58 @@ window.testOIDC = async function () {
         statusEl.className = "status-msg error";
         statusEl.textContent = "Error: " + err.message;
     }
+};
+
+// ─── Search Providers ───
+
+async function loadSearchSettings() {
+    try {
+        const resp = await fetch("/api/search-settings");
+        const data = await resp.json();
+        document.getElementById("search-goodreads").checked = data.goodreads !== false;
+        document.getElementById("search-hardcover").checked = data.hardcover !== false;
+        document.getElementById("search-openlibrary").checked = data.openlibrary !== false;
+        const tokenEl = document.getElementById("search-hardcover-token");
+        tokenEl.value = "";
+        tokenEl.placeholder = data.hardcover_token_set
+            ? "Saved (" + data.hardcover_token_masked + ")" + (data.hardcover_token_from_env ? " from HARDCOVER_TOKEN" : "") + " - leave blank to keep"
+            : "Paste your Hardcover API token";
+    } catch (err) {
+        console.error("Failed to load search settings", err);
+    }
+}
+
+window.saveSearchSettings = async function () {
+    const statusEl = document.getElementById("search-status");
+    const body = {
+        goodreads: document.getElementById("search-goodreads").checked,
+        hardcover: document.getElementById("search-hardcover").checked,
+        openlibrary: document.getElementById("search-openlibrary").checked,
+    };
+    const token = document.getElementById("search-hardcover-token").value.trim();
+    if (token) body.hardcover_token = token;
+    if (document.getElementById("search-clear-token").checked) body.hardcover_token = "";
+    try {
+        const resp = await fetch("/api/search-settings", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+        });
+        const data = await resp.json();
+        if (data.error) {
+            statusEl.className = "status-msg error";
+            statusEl.textContent = data.error;
+        } else {
+            statusEl.className = "status-msg success";
+            statusEl.textContent = "Search settings saved!";
+            document.getElementById("search-clear-token").checked = false;
+            loadSearchSettings();
+        }
+    } catch (err) {
+        statusEl.className = "status-msg error";
+        statusEl.textContent = "Error: " + err.message;
+    }
+    setTimeout(() => { statusEl.textContent = ""; }, 3000);
 };
 
 // ─── Init ───

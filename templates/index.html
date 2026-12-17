@@ -266,6 +266,42 @@
                             </div>
                             <div id="oidc-status" class="status-msg"></div>
                         </div>
+                        <div class="settings-card" style="margin-top: 1rem;">
+                            <h3>Book Search Providers</h3>
+                            <div class="form-group">
+                                <label class="toggle-label">
+                                    <input type="checkbox" id="search-hardcover">
+                                    Hardcover (requires API token)
+                                </label>
+                            </div>
+                            <div class="form-group">
+                                <label for="search-hardcover-token">Hardcover API Token</label>
+                                <input type="password" id="search-hardcover-token" placeholder="Paste your Hardcover API token" autocomplete="off">
+                                <small style="display: block; margin-top: 0.25rem; color: var(--text-muted, #9ca3af); font-size: 0.75rem;">
+                                    Get it at hardcover.app under Account Settings &rarr; API. You can also set the <code>HARDCOVER_TOKEN</code> environment variable.
+                                </small>
+                                <label class="toggle-label" style="margin-top: 0.4rem;">
+                                    <input type="checkbox" id="search-clear-token">
+                                    Clear saved token
+                                </label>
+                            </div>
+                            <div class="form-group">
+                                <label class="toggle-label">
+                                    <input type="checkbox" id="search-goodreads">
+                                    Goodreads
+                                </label>
+                            </div>
+                            <div class="form-group">
+                                <label class="toggle-label">
+                                    <input type="checkbox" id="search-openlibrary">
+                                    Open Library (fallback)
+                                </label>
+                            </div>
+                            <div class="btn-group">
+                                <button class="btn btn-primary" onclick="saveSearchSettings()">Save</button>
+                            </div>
+                            <div id="search-status" class="status-msg"></div>
+                        </div>
                     </details>
                 </div>
             </div>
