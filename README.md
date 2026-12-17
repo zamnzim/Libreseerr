@@ -98,6 +98,16 @@ Log in with these credentials to access the web UI. The **Settings** page (admin
 - **Ebook Server** - URL and API key for your Readarr, Bookshelf, or LazyLibrarian instance serving ebooks
 - **Audiobook Server** - URL and API key for your Readarr, Bookshelf, or LazyLibrarian instance serving audiobooks
 
+### Search Providers
+
+Book search queries several sources and merges the results (de-duplicated by title and first author, ordered Hardcover, Goodreads, Open Library):
+
+- **Hardcover** - uses the [Hardcover](https://hardcover.app) GraphQL API. Requires an API token: sign in at hardcover.app, open **Account Settings -> API**, copy the token, and paste it in **Users -> Advanced -> Book Search Providers** (or set the `HARDCOVER_TOKEN` environment variable). Disabled until a token is set.
+- **Goodreads** - uses Goodreads' public auto-complete endpoint; no key needed. Enabled by default.
+- **Open Library** - lowest-priority fallback.
+
+If a provider is down, the others still return results. If nothing is found, the search is retried once without a leading "The/A/An". The Discover page still uses Open Library.
+
 Select the **Server Software** dropdown to choose between Readarr, Bookshelf, or LazyLibrarian for each server type.
 
 Click **Test Connection** to verify each server is reachable, then **Save**.
@@ -156,6 +166,7 @@ The redirect URI to register at your IdP is `https://<your-libreseerr-host>/api/
 | Variable | Description | Default |
 |---|---|---|
 | `PYTHONUNBUFFERED` | Ensures Python logs appear immediately in container output | `1` |
+| `HARDCOVER_TOKEN` | Hardcover API token, used when none is saved in Settings | None |
 | `SECRET_KEY` | Flask session secret key. Set this to a stable value in production | Auto-generated on first run |
 
 All application configuration (server URLs, API keys, and server software type) is managed through the web UI and stored in `/app/data/config.json`.
