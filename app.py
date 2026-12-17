@@ -8,7 +8,7 @@ from datetime import datetime
 from functools import wraps
 
 import requests as http_requests
-from flask import Flask, jsonify, render_template, request, redirect, url_for
+from flask import Flask, jsonify, render_template, request, redirect, url_for, send_from_directory
 from flask_login import LoginManager, login_user, logout_user, login_required, current_user
 from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.security import generate_password_hash, check_password_hash
@@ -298,6 +298,21 @@ def get_client(server_type: str) -> ReadarrClient | BookshelfClient | LazyLibrar
 
 
 # ─── Pages ───
+
+@app.route("/manifest.webmanifest")
+def web_manifest():
+    resp = send_from_directory(app.static_folder, "manifest.webmanifest", mimetype="application/manifest+json")
+    resp.headers["Cache-Control"] = "no-cache"
+    return resp
+
+
+@app.route("/sw.js")
+def service_worker():
+    # Served from the root so the worker's scope covers the whole site.
+    resp = send_from_directory(app.static_folder, "sw.js", mimetype="application/javascript")
+    resp.headers["Cache-Control"] = "no-cache"
+    return resp
+
 
 @app.route("/")
 @login_required
