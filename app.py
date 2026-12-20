@@ -292,7 +292,7 @@ def get_client(server_type: str) -> ReadarrClient | BookshelfClient | LazyLibrar
         if server.get("server_software") == "bookshelf":
             return BookshelfClient(server["url"], server["api_key"])
         if server.get("server_software") == "lazylibrarian":
-            return LazyLibrarianClient(server["url"], server["api_key"])
+            return LazyLibrarianClient(server["url"], server["api_key"], kind=server_type)
         return ReadarrClient(server["url"], server["api_key"])
     return None
 
@@ -969,6 +969,38 @@ def get_root_folders(server_type):
 
 # ─── Download / Request API ───
 
+@app.route("/api/lazylibrarian/candidates")
+@login_required
+def lazylibrarian_candidates():
+    """All LazyLibrarian matches for a book, with the preselected one (if any)."""
+    server_type = request.args.get("server_type", "")
+    if server_type not in ("ebook", "audiobook"):
+        return jsonify({"error": "server_type must be ebook or audiobook"}), 400
+    client = get_client(server_type)
+    if not isinstance(client, LazyLibrarianClient):
+        return jsonify({"applicable": False, "candidates": [], "preselected": None, "message": ""})
+    title = request.args.get("title", "").strip()
+    author = request.args.get("author", "").strip()
+    if not title:
+        return jsonify({"applicable": True, "candidates": [], "preselected": None, "message": "No title to search for."})
+    try:
+        candidates, preselected = client.candidates_for(title, author)
+    except Exception as e:
+        return jsonify({"error": str(e)}), 502
+    if not candidates:
+        message = "LazyLibrarian found no books for this search."
+    elif preselected is None:
+        message = "No good match was found. Choose one of the books below, or cancel."
+    else:
+        message = ""
+    return jsonify({
+        "applicable": True,
+        "candidates": candidates,
+        "preselected": preselected,
+        "message": message,
+    })
+
+
 @app.route("/api/request", methods=["POST"])
 @login_required
 def create_request():
@@ -1004,6 +1036,25 @@ def create_request():
         "error": None,
         "created_at": datetime.utcnow().isoformat(),
     }
+
+    if isinstance(client, LazyLibrarianClient):
+        # The user picks the LazyLibrarian match; the rules only preselect it in the UI.
+        try:
+            result = client.request_book(
+                title, author_name, data.get("lazylibrarian_book_id") or ""
+            )
+            request_entry["readarr_book_id"] = result["id"]
+            request_entry["status"] = result["state"]
+        except Exception as e:
+            request_entry["status"] = "error"
+            request_entry["error"] = str(e)
+        replace_id = data.get("replace_id")
+        with lock:
+            if replace_id is not None:
+                requests_history[:] = [r for r in requests_history if r["id"] != replace_id]
+            requests_history.insert(0, request_entry)
+            save_requests()
+        return jsonify(request_entry)
 
     try:
         # First, try to find the book in Readarr via ISBN lookup
@@ -1061,16 +1112,46 @@ def get_requests():
         return jsonify(requests_history)
 
 
+def _refresh_lazylibrarian_request(req, client, ll_down):
+    """Set a LazyLibrarian request's status from LazyLibrarian's status for its book.
+
+    A LazyLibrarian outage leaves the status unchanged.
+    """
+    book_id = req.get("readarr_book_id")
+    if not book_id:
+        # Never reached LazyLibrarian (e.g. no match at request time): stuck otherwise
+        req["status"] = "error"
+        req["error"] = req.get("error") or "Request never reached LazyLibrarian. Retry to pick the match again."
+        return
+    if client.base_url in ll_down:
+        return
+    try:
+        state = client.request_state(book_id, req.get("title", ""), req.get("author", ""))
+    except Exception as e:
+        ll_down.add(client.base_url)
+        app.logger.warning("LazyLibrarian status check failed for request %s: %s", req.get("id"), e)
+        return
+    req["status"] = state["state"]
+    req["error"] = state["reason"]
+    req["progress"] = 100 if state["state"] == "completed" else 0
+
+
 @app.route("/api/requests/refresh", methods=["POST"])
 @login_required
 def refresh_requests():
     """Refresh the status of all processing/downloading requests."""
     with lock:
+        ll_down = set()  # LazyLibrarian servers that failed during this refresh
         for req in requests_history:
-            if req["status"] in ("completed", "error"):
+            if req["status"] == "completed":
                 continue
             client = get_client(req["server_type"])
             if not client:
+                continue
+            if isinstance(client, LazyLibrarianClient):
+                _refresh_lazylibrarian_request(req, client, ll_down)
+                continue
+            if req["status"] == "error":
                 continue
             try:
                 queue = client.get_queue()

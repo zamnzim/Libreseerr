@@ -4,6 +4,24 @@ let selectedServer = "ebook";
 let currentUser = null;
 let editingUsername = null;
 let cachedAvailability = null;
+let retryRequestId = null;   // set while the picker is reopened for an errored request
+let requestsCache = [];
+let requestsTimer = null;
+// LazyLibrarian match picker (only used when the chosen server is LazyLibrarian)
+let lazyState = { seq: 0, applicable: false, loading: false, candidates: [], selectedId: null };
+
+function escapeHtml(value) {
+    return String(value ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+}
+
+function safeUrl(value) {
+    return /^https?:\/\//i.test(String(value || "")) ? escapeHtml(value) : "";
+}
 
 const DISCOVERY_CATEGORIES = [
     { key: "new_releases", title: "New Releases" },
@@ -270,11 +288,13 @@ async function loadDiscovery() {
 
 // ─── Download Modal ───
 
-async function openDownloadModal(book) {
+async function openDownloadModal(book, retryId = null) {
     currentModalBook = book;
+    retryRequestId = retryId;
     selectedServer = "ebook";
 
-    document.getElementById("modal-title").textContent = "Download: " + (book.title || "Unknown");
+    document.getElementById("modal-title").textContent =
+        (retryId ? "Retry: " : "Download: ") + (book.title || "Unknown");
     document.querySelectorAll(".server-btn").forEach((btn) => {
         btn.classList.toggle("active", btn.dataset.server === selectedServer);
         btn.onclick = () => selectServer(btn.dataset.server);
@@ -287,6 +307,91 @@ async function openDownloadModal(book) {
 function closeModal() {
     document.getElementById("download-modal").classList.remove("active");
     currentModalBook = null;
+    retryRequestId = null;
+    lazyState = { seq: lazyState.seq + 1, applicable: false, loading: false, candidates: [], selectedId: null };
+}
+
+// The Download button waits for a LazyLibrarian match to be chosen.
+function updateDownloadButton() {
+    const btn = document.getElementById("confirm-download-btn");
+    btn.disabled = lazyState.loading || (lazyState.applicable && !lazyState.selectedId);
+}
+
+function setLazySection(visible) {
+    document.getElementById("lazy-section").style.display = visible ? "" : "none";
+}
+
+async function loadLazyCandidates(server) {
+    const seq = ++lazyState.seq;
+    lazyState = { seq, applicable: false, loading: true, candidates: [], selectedId: null };
+    setLazySection(false);
+    updateDownloadButton();
+
+    const author = (currentModalBook?.authors || [])[0] || "";
+    const params = new URLSearchParams({
+        server_type: server,
+        title: currentModalBook?.title || "",
+        author,
+    });
+    try {
+        const resp = await fetch("/api/lazylibrarian/candidates?" + params);
+        const data = await resp.json();
+        if (seq !== lazyState.seq) return;  // server or book changed meanwhile
+        if (!data.applicable && !data.error) {
+            lazyState = { seq, applicable: false, loading: false, candidates: [], selectedId: null };
+            setLazySection(false);
+        } else {
+            lazyState = {
+                seq,
+                applicable: true,
+                loading: false,
+                candidates: data.candidates || [],
+                selectedId: data.preselected ? String(data.preselected) : null,
+            };
+            setLazySection(true);
+            document.getElementById("lazy-message").textContent = data.error
+                ? "LazyLibrarian error: " + data.error
+                : data.message || (lazyState.selectedId ? "Best match is preselected. Change it if another book is right." : "");
+            renderLazyCandidates();
+        }
+    } catch (err) {
+        if (seq !== lazyState.seq) return;
+        lazyState = { seq, applicable: true, loading: false, candidates: [], selectedId: null };
+        setLazySection(true);
+        document.getElementById("lazy-message").textContent = "LazyLibrarian error: " + err.message;
+        renderLazyCandidates();
+    }
+    updateDownloadButton();
+}
+
+function renderLazyCandidates() {
+    const box = document.getElementById("lazy-candidates");
+    box.innerHTML = lazyState.candidates.map((c) => {
+        const id = escapeHtml(c.bookid);
+        const checked = lazyState.selectedId === String(c.bookid) ? "checked" : "";
+        const meta = [c.author, c.year].filter(Boolean).map(escapeHtml).join(" · ");
+        const ratings = c.ratings_count
+            ? `★ ${Number(c.rating).toFixed(2)} (${Number(c.ratings_count).toLocaleString()} ratings)`
+            : "No ratings";
+        const link = safeUrl(c.link)
+            ? ` · <a href="${safeUrl(c.link)}" target="_blank" rel="noopener noreferrer">Goodreads</a>`
+            : "";
+        const owned = c.owned ? '<span class="lazy-owned">Already in library</span>' : "";
+        return `
+            <label class="lazy-candidate">
+                <input type="radio" name="lazy-candidate" value="${id}" ${checked}>
+                <div class="lazy-candidate-body">
+                    <div class="lazy-candidate-title">${escapeHtml(c.title)} ${owned}</div>
+                    <div class="lazy-candidate-meta">${meta}${meta ? " · " : ""}${ratings}${link}</div>
+                </div>
+            </label>`;
+    }).join("");
+    box.querySelectorAll('input[name="lazy-candidate"]').forEach((input) => {
+        input.addEventListener("change", () => {
+            lazyState.selectedId = input.value;
+            updateDownloadButton();
+        });
+    });
 }
 
 async function selectServer(server) {
@@ -302,6 +407,7 @@ async function loadModalOptions(server) {
     const folderSelect = document.getElementById("root-folder");
     profileSelect.innerHTML = '<option>Loading...</option>';
     folderSelect.innerHTML = '<option>Loading...</option>';
+    loadLazyCandidates(server);
 
     try {
         const [profilesResp, foldersResp] = await Promise.all([
@@ -344,21 +450,25 @@ document.getElementById("confirm-download-btn").addEventListener("click", async 
 
     if (!qualityProfileId || !rootFolder) {
         alert("Please select a quality profile and root folder.");
-        btn.disabled = false;
         btn.textContent = "Download";
+        updateDownloadButton();
         return;
     }
+
+    const body = {
+        server_type: selectedServer,
+        book: currentModalBook,
+        quality_profile_id: qualityProfileId,
+        root_folder: rootFolder,
+    };
+    if (lazyState.applicable) body.lazylibrarian_book_id = lazyState.selectedId;
+    if (retryRequestId !== null) body.replace_id = retryRequestId;
 
     try {
         const resp = await fetch("/api/request", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-                server_type: selectedServer,
-                book: currentModalBook,
-                quality_profile_id: qualityProfileId,
-                root_folder: rootFolder,
-            }),
+            body: JSON.stringify(body),
         });
         const data = await resp.json();
         if (data.error) {
@@ -371,8 +481,8 @@ document.getElementById("confirm-download-btn").addEventListener("click", async 
     } catch (err) {
         alert("Error: " + err.message);
     } finally {
-        btn.disabled = false;
         btn.textContent = "Download";
+        updateDownloadButton();
     }
 });
 
@@ -380,9 +490,13 @@ document.getElementById("confirm-download-btn").addEventListener("click", async 
 
 async function loadRequests() {
     const list = document.getElementById("requests-list");
+    clearTimeout(requestsTimer);
     try {
-        const resp = await fetch("/api/requests");
+        // Refresh asks LazyLibrarian for the real status of each request first
+        let resp = await fetch("/api/requests/refresh", { method: "POST" });
+        if (!resp.ok) resp = await fetch("/api/requests");
         const data = await resp.json();
+        requestsCache = data;
         if (!data.length) {
             list.innerHTML = '<div class="empty-state">No requests yet. Search for books and download them!</div>';
             return;
@@ -396,6 +510,22 @@ async function loadRequests() {
                 loadRequests();
             });
         });
+        list.querySelectorAll(".retry-btn").forEach((btn) => {
+            btn.addEventListener("click", () => {
+                const req = requestsCache.find((r) => r.id === parseInt(btn.dataset.id));
+                if (!req) return;
+                openDownloadModal({
+                    title: req.title,
+                    authors: [req.author],
+                    cover: req.cover_url,
+                    isbn_13: req.isbn,
+                }, req.id);
+            });
+        });
+        // Keep polling while something is still on its way; stops when the page is left
+        const pending = data.some((r) => r.status !== "completed" && r.status !== "error");
+        const onRequestsPage = document.getElementById("page-requests").classList.contains("active");
+        if (pending && onRequestsPage) requestsTimer = setTimeout(loadRequests, 60000);
     } catch (err) {
         list.innerHTML = `<div class="empty-state">Error loading requests</div>`;
     }
@@ -406,20 +536,29 @@ function renderRequest(req) {
     const progress = req.progress || 0;
     const fillClass = req.status === "completed" ? "complete" : req.status === "error" ? "error" : "";
 
+    // Each state says what it means under its label
     let statusDisplay;
     if (req.status === "processing" || req.status === "pending") {
-        statusDisplay = '<span class="status-label processing"><span class="spinner"></span> Processing</span>';
+        statusDisplay = `<span class="status-label processing"><span class="spinner"></span> Processing</span>
+                <div class="request-hint">Sending the request to the download server.</div>`;
+    } else if (req.status === "searching") {
+        statusDisplay = `<span class="status-label searching">Searching</span>
+                <div class="request-hint">Queued in LazyLibrarian, waiting for a download to be found${req.created_at ? " (requested " + escapeHtml(req.created_at.slice(0, 10)) + ")" : ""}.</div>`;
     } else if (req.status === "completed") {
         statusDisplay = `<span class="status-label completed">Completed</span>
+                <div class="request-hint">In your library.</div>
                 <div class="progress-bar">
                     <div class="progress-fill complete" style="width: 100%"></div>
                 </div>`;
     } else if (req.status === "error") {
         statusDisplay = `<span class="status-label error">Error</span>
-                ${req.error ? `<div class="request-error" title="${req.error}">${req.error}</div>` : ""}`;
+                ${req.error ? `<div class="request-error" title="${escapeHtml(req.error)}">${escapeHtml(req.error)}</div>` : ""}
+                <div class="request-hint">Stopped. Nothing is downloading.</div>
+                <button class="btn btn-small btn-secondary retry-btn" data-id="${req.id}" style="margin-top: 0.4rem">Retry</button>`;
     } else {
         // downloading
         statusDisplay = `<span class="status-label downloading">Downloading</span>
+                <div class="request-hint">A download was found and is in progress.</div>
                 <div class="progress-bar">
                     <div class="progress-fill" style="width: ${progress}%"></div>
                 </div>`;
@@ -427,12 +566,12 @@ function renderRequest(req) {
 
     return `
         <div class="request-item">
-            <img class="request-cover" src="${cover}" alt="${req.title}"
+            <img class="request-cover" src="${escapeHtml(cover)}" alt="${escapeHtml(req.title)}"
                  onerror="this.src='https://via.placeholder.com/50x75/1f2937/ec4899?text=N/A'">
             <div class="request-details">
-                <div class="request-title">${req.title}</div>
-                <div class="request-meta">${req.author || ""}</div>
-                <span class="request-server ${req.server_type}">${req.server_type}</span>
+                <div class="request-title">${escapeHtml(req.title)}</div>
+                <div class="request-meta">${escapeHtml(req.author || "")}</div>
+                <span class="request-server ${escapeHtml(req.server_type)}">${escapeHtml(req.server_type)}</span>
             </div>
             <div class="request-status">
                 ${statusDisplay}
