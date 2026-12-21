@@ -436,7 +436,10 @@ function renderRequest(req) {
             </div>
             <div class="request-status">
                 ${statusDisplay}
-                <button class="btn btn-small btn-danger delete-btn" data-id="${req.id}" style="margin-top: 0.4rem">Remove</button>
+                <div class="request-actions">
+                    ${req.library_url ? `<a class="btn btn-small btn-secondary open-library-btn" href="${escapeHtml(req.library_url)}" target="_blank" rel="noopener noreferrer">Open in library</a>` : ""}
+                    <button class="btn btn-small btn-danger delete-btn" data-id="${req.id}">Remove</button>
+                </div>
             </div>
         </div>`;
 }
@@ -466,6 +469,8 @@ async function loadConfig() {
         document.getElementById("audiobook-api").value = data.audiobook.api_key || "";
         document.getElementById("ebook-server-software").value = data.ebook.server_software || "readarr";
         document.getElementById("audiobook-server-software").value = data.audiobook.server_software || "readarr";
+        document.getElementById("ebook-web-url").value = data.ebook.web_url || "";
+        document.getElementById("audiobook-web-url").value = data.audiobook.web_url || "";
     } catch (err) {
         console.error("Failed to load config", err);
     }
@@ -475,13 +480,14 @@ window.saveConfig = async function (type) {
     const url = document.getElementById(type + "-url").value;
     const api_key = document.getElementById(type + "-api").value;
     const server_software = document.getElementById(type + "-server-software").value;
+    const web_url = document.getElementById(type + "-web-url").value;
     const statusEl = document.getElementById(type + "-status");
 
     try {
         const resp = await fetch("/api/config", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ server_type: type, url, api_key, server_software }),
+            body: JSON.stringify({ server_type: type, url, api_key, server_software, web_url }),
         });
         const data = await resp.json();
         statusEl.className = "status-msg success";
