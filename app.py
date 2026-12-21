@@ -6,6 +6,7 @@ import threading
 import time
 from datetime import datetime
 from functools import wraps
+from urllib.parse import quote
 
 import requests as http_requests
 from flask import Flask, jsonify, render_template, request, redirect, url_for
@@ -688,12 +689,14 @@ def get_config():
             "url": config["ebook"].get("url", ""),
             "api_key": config["ebook"].get("api_key", ""),
             "server_software": config["ebook"].get("server_software", "readarr"),
+            "web_url": config["ebook"].get("web_url", ""),
             "configured": bool(config["ebook"].get("url") and config["ebook"].get("api_key")),
         },
         "audiobook": {
             "url": config["audiobook"].get("url", ""),
             "api_key": config["audiobook"].get("api_key", ""),
             "server_software": config["audiobook"].get("server_software", "readarr"),
+            "web_url": config["audiobook"].get("web_url", ""),
             "configured": bool(config["audiobook"].get("url") and config["audiobook"].get("api_key")),
         },
     })
@@ -711,6 +714,7 @@ def update_config():
         "url": data.get("url", "").strip(),
         "api_key": data.get("api_key", "").strip(),
         "server_software": data.get("server_software", "readarr"),
+        "web_url": data.get("web_url", "").strip(),
     }
     save_config()
     return jsonify({"success": True})
@@ -1043,6 +1047,7 @@ def create_request():
 
         result = client.add_book(readarr_book, quality_profile_id, root_folder)
         request_entry["readarr_book_id"] = result.get("id")
+        request_entry["web_slug"] = result.get("titleSlug")
     except Exception as e:
         request_entry["status"] = "error"
         request_entry["error"] = str(e)
@@ -1054,11 +1059,30 @@ def create_request():
     return jsonify(request_entry)
 
 
+def _library_url(req):
+    """Browser link to the requested book in the library app, or None.
+
+    Uses the server's "web URL" setting (the address the browser can reach), and
+    falls back to the API URL. Computed per call so a settings change applies to
+    old requests too.
+    """
+    server = config.get(req.get("server_type"), {})
+    base = (server.get("web_url") or server.get("url") or "").strip().rstrip("/")
+    if not base or req.get("status") == "pending":
+        return None
+    book_id = req.get("readarr_book_id")
+    if server.get("server_software") == "lazylibrarian":
+        return f"{base}/book_detail?bookid={quote(str(book_id))}" if book_id else None
+    # Readarr and Bookshelf open a book by its title slug
+    slug = req.get("web_slug")
+    return f"{base}/book/{quote(str(slug))}" if slug else None
+
+
 @app.route("/api/requests", methods=["GET"])
 @login_required
 def get_requests():
     with lock:
-        return jsonify(requests_history)
+        return jsonify([{**r, "library_url": _library_url(r)} for r in requests_history])
 
 
 @app.route("/api/requests/refresh", methods=["POST"])
@@ -1073,6 +1097,10 @@ def refresh_requests():
             if not client:
                 continue
             try:
+                if not req.get("web_slug") and req.get("readarr_book_id"):
+                    found = client.get_book_status(req["readarr_book_id"])
+                    if found and found.get("titleSlug"):
+                        req["web_slug"] = found["titleSlug"]
                 queue = client.get_queue()
                 req_book_id = req.get("readarr_book_id")
                 matching = [
@@ -1108,7 +1136,7 @@ def refresh_requests():
             except Exception as e:
                 pass  # Keep current status on error
         save_requests()
-    return jsonify(requests_history)
+        return jsonify([{**r, "library_url": _library_url(r)} for r in requests_history])
 
 
 @app.route("/api/requests/<int:request_id>", methods=["DELETE"])
